@@ -144,9 +144,12 @@ jobs:
                   for (int k = 0; k < args.length; k++) p[8 + k] = (byte) args[k];
                   for (int k = 2; k < 88; k++) p[88] ^= p[k];
 
-                  int n = c.controlTransfer(0x21, 0x09, 0x0300, 0, p, p.length, 1000);
+                  UsbInterface intf = dev.getInterface(0);
+                  boolean claimed = c.claimInterface(intf, true);
+                  int n = c.controlTransfer(0x21, 0x09, 0x0300, intf.getId(), p, p.length, 1000);
+                  c.releaseInterface(intf);
                   c.close();
-                  status.setText(n == 90 ? "Отправлено" : "Ошибка отправки: " + n);
+                  status.setText(n == 90 ? "Отправлено" : "Ошибка отправки: " + n + ", захват: " + claimed);
               }
           }
           EOF
