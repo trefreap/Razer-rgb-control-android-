@@ -1,0 +1,158 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/example/firefly
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' }
+          android {
+              namespace 'com.example.firefly'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.example.firefly'
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-feature android:name="android.hardware.usb.host" />
+              <application android:label="Firefly">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/example/firefly/MainActivity.java <<'EOF'
+          package com.example.firefly;
+
+          import android.app.Activity;
+          import android.app.PendingIntent;
+          import android.content.Intent;
+          import android.hardware.usb.*;
+          import android.os.Bundle;
+          import android.widget.*;
+
+          public class MainActivity extends Activity {
+              private LinearLayout box;
+              private TextView status;
+
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  box = new LinearLayout(this);
+                  box.setOrientation(LinearLayout.VERTICAL);
+                  box.setPadding(48, 120, 48, 48);
+                  status = new TextView(this);
+                  status.setTextSize(16);
+                  status.setText("Подключите коврик и нажмите эффект");
+                  box.addView(status);
+
+                  color("Красный", 255, 0, 0);
+                  color("Зелёный", 0, 255, 0);
+                  color("Синий", 0, 0, 255);
+                  color("Белый", 255, 255, 255);
+                  color("Фиолетовый", 160, 0, 255);
+                  color("Оранжевый", 255, 80, 0);
+                  button("Спектр", () -> send(0x0A, 0x04));
+                  button("Волна →", () -> send(0x0A, 0x01, 1));
+                  button("Волна ←", () -> send(0x0A, 0x01, 2));
+                  button("Дыхание", () -> send(0x0A, 0x03, 3, 0, 0, 0, 0, 0, 0));
+                  button("Выключить", () -> send(0x0A, 0x00));
+
+                  TextView label = new TextView(this);
+                  label.setText("Яркость");
+                  box.addView(label);
+                  SeekBar bar = new SeekBar(this);
+                  bar.setMax(255);
+                  bar.setProgress(255);
+                  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar s, int p, boolean u) {}
+                      public void onStartTrackingTouch(SeekBar s) {}
+                      public void onStopTrackingTouch(SeekBar s) {
+                          send(0x03, 0x01, 0x05, s.getProgress());
+                      }
+                  });
+                  box.addView(bar);
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.addView(box);
+                  setContentView(scroll);
+              }
+
+              private void color(String name, int r, int g, int b) {
+                  button(name, () -> send(0x0A, 0x06, r, g, b));
+              }
+
+              private void button(String name, Runnable action) {
+                  Button btn = new Button(this);
+                  btn.setText(name);
+                  btn.setOnClickListener(v -> action.run());
+                  box.addView(btn);
+              }
+
+              private void send(int commandId, int... args) {
+                  UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
+                  UsbDevice dev = null;
+                  for (UsbDevice d : m.getDeviceList().values())
+                      if (d.getVendorId() == 0x1532 && d.getProductId() == 0x0C00) dev = d;
+                  if (dev == null) { status.setText("Коврик не найден"); return; }
+                  if (!m.hasPermission(dev)) {
+                      Intent i = new Intent("com.example.firefly.USB").setPackage(getPackageName());
+                      m.requestPermission(dev, PendingIntent.getBroadcast(this, 0, i, PendingIntent.FLAG_IMMUTABLE));
+                      status.setText("Разрешите доступ и нажмите ещё раз");
+                      return;
+                  }
+                  UsbDeviceConnection c = m.openDevice(dev);
+                  if (c == null) { status.setText("Не удалось открыть устройство"); return; }
+
+                  byte[] p = new byte[90];
+                  p[1] = 0x3F;
+                  p[5] = (byte) args.length;
+                  p[6] = 0x03;
+                  p[7] = (byte) commandId;
+                  for (int k = 0; k < args.length; k++) p[8 + k] = (byte) args[k];
+                  for (int k = 2; k < 88; k++) p[88] ^= p[k];
+
+                  int n = c.controlTransfer(0x21, 0x09, 0x0300, 0, p, p.length, 1000);
+                  c.close();
+                  status.setText(n == 90 ? "Отправлено" : "Ошибка отправки: " + n);
+              }
+          }
+          EOF
+      - name: Build
+        run: gradle :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firefly-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
