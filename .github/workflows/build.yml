@@ -1,29 +1,21 @@
 name: Build APK
-on:
-  push:
-  workflow_dispatch:
-
+on: [push, workflow_dispatch]
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
+        with: { distribution: temurin, java-version: '17' }
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+        with: { gradle-version: '8.9' }
       - name: Create project
         run: |
-          mkdir -p app/src/main/java/com/example/firefly
-
+          mkdir -p app/src/main/java/com/example/firefly app/src/main/res/drawable
           cat > settings.gradle <<'EOF'
           pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
           dependencyResolutionManagement { repositories { google(); mavenCentral() } }
           include ':app'
           EOF
-
           cat > app/build.gradle <<'EOF'
           plugins { id 'com.android.application' version '8.7.3' }
           android {
@@ -33,16 +25,15 @@ jobs:
                   applicationId 'com.example.firefly'
                   minSdk 26
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '2.0'
               }
           }
           EOF
-
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-feature android:name="android.hardware.usb.host" />
-              <application android:label="Firefly">
+              <application android:label="Firefly" android:icon="@drawable/ic">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
@@ -52,104 +43,327 @@ jobs:
               </application>
           </manifest>
           EOF
-
+          cat > app/src/main/res/drawable/ic.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@drawable/bg" />
+              <foreground android:drawable="@drawable/fg" />
+          </adaptive-icon>
+          EOF
+          cat > app/src/main/res/drawable/bg.xml <<'EOF'
+          <shape xmlns:android="http://schemas.android.com/apk/res/android"><solid android:color="#101412" /></shape>
+          EOF
+          cat > app/src/main/res/drawable/fg.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:strokeColor="#44FF44" android:strokeWidth="5" android:pathData="M32,34h44a4,4 0,0 1,4 4v32a4,4 0,0 1,-4 4h-44a4,4 0,0 1,-4 -4v-32a4,4 0,0 1,4 -4z" />
+              <path android:fillColor="#44FF44" android:pathData="M58,40L44,57h9l-3,12 14,-18h-9z" />
+          </vector>
+          EOF
           cat > app/src/main/java/com/example/firefly/MainActivity.java <<'EOF'
           package com.example.firefly;
 
-          import android.app.Activity;
-          import android.app.PendingIntent;
-          import android.content.Intent;
+          import android.app.*;
+          import android.content.*;
+          import android.content.res.*;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
           import android.hardware.usb.*;
-          import android.os.Bundle;
+          import android.os.*;
+          import android.view.*;
           import android.widget.*;
+          import java.util.*;
 
           public class MainActivity extends Activity {
-              private LinearLayout box;
-              private TextView status;
+              static final int N = 15;
+              SharedPreferences prefs;
+              boolean dark;
+              int fg, card, color, color2, speed, step;
+              int[] zones = new int[N];
+              float[] hsv = new float[3];
+              LinearLayout root, box, favRow;
+              TextView status;
+              View preview;
+              Handler handler = new Handler(Looper.getMainLooper());
+              Runnable anim;
+              UsbDeviceConnection conn;
+              UsbInterface intf;
 
               @Override
               protected void onCreate(Bundle b) {
+                  prefs = getSharedPreferences("p", 0);
+                  int mode = prefs.getInt("theme", 0);
+                  boolean sys = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
+                  dark = mode == 0 ? sys : mode == 2;
+                  setTheme(dark ? android.R.style.Theme_Material_NoActionBar : android.R.style.Theme_Material_Light_NoActionBar);
                   super.onCreate(b);
-                  box = new LinearLayout(this);
-                  box.setOrientation(LinearLayout.VERTICAL);
-                  box.setPadding(48, 120, 48, 48);
-                  status = new TextView(this);
-                  status.setTextSize(16);
-                  status.setText("Подключите коврик и нажмите эффект");
-                  box.addView(status);
+                  int bg = dark ? 0xFF101412 : 0xFFF2F5F3;
+                  card = dark ? 0xFF1C2320 : 0xFFFFFFFF;
+                  fg = dark ? 0xFFE8F0EA : 0xFF17201A;
+                  getWindow().setStatusBarColor(bg);
+                  getWindow().getDecorView().setSystemUiVisibility(dark ? 0 : View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                  color = prefs.getInt("c1", 0xFF00FF40);
+                  color2 = prefs.getInt("c2", 0xFF8000FF);
+                  speed = prefs.getInt("speed", 50);
+                  Arrays.fill(zones, color);
+                  Color.colorToHSV(color, hsv);
 
-                  color("Красный", 255, 0, 0);
-                  color("Зелёный", 0, 255, 0);
-                  color("Синий", 0, 0, 255);
-                  color("Белый", 255, 255, 255);
-                  color("Фиолетовый", 160, 0, 255);
-                  color("Оранжевый", 255, 80, 0);
-                  button("Спектр", () -> send(0x0A, 0x04));
-                  button("Волна →", () -> send(0x0A, 0x01, 1));
-                  button("Волна ←", () -> send(0x0A, 0x01, 2));
-                  button("Дыхание", () -> send(0x0A, 0x03, 3, 0, 0, 0, 0, 0, 0));
-                  button("Выключить", () -> send(0x0A, 0x00));
+                  root = new LinearLayout(this);
+                  root.setOrientation(1);
+                  root.setPadding(dp(16), dp(16), dp(16), dp(32));
+                  ScrollView sv = new ScrollView(this);
+                  sv.setBackgroundColor(bg);
+                  sv.addView(root);
+                  setContentView(sv);
+                  box = root;
+                  text("Firefly", 30);
+                  status = text("Выберите цвет или эффект", 14);
 
-                  TextView label = new TextView(this);
-                  label.setText("Яркость");
-                  box.addView(label);
-                  SeekBar bar = new SeekBar(this);
-                  bar.setMax(255);
-                  bar.setProgress(255);
-                  bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-                      public void onProgressChanged(SeekBar s, int p, boolean u) {}
-                      public void onStartTrackingTouch(SeekBar s) {}
-                      public void onStopTrackingTouch(SeekBar s) {
-                          send(0x03, 0x01, 0x05, s.getProgress());
-                      }
+                  section("Цвет");
+                  preview = new View(this);
+                  box.addView(preview, new LinearLayout.LayoutParams(-1, dp(48)));
+                  LinearLayout dots = row();
+                  for (int c : new int[]{0xFFFF0000, 0xFFFF6000, 0xFFFFD000, 0xFF00FF40, 0xFF00D0FF, 0xFF0030FF, 0xFFB000FF, 0xFFFFFFFF})
+                      dot(dots, c);
+                  slider("Оттенок", 360, (int) hsv[0], v -> { hsv[0] = v; pick(); });
+                  slider("Насыщенность", 100, (int) (hsv[1] * 100), v -> { hsv[1] = v / 100f; pick(); });
+                  slider("Яркость цвета", 100, (int) (hsv[2] * 100), v -> { hsv[2] = v / 100f; pick(); });
+                  buttons("Применить", () -> effect(6, rgb(color)), "В любимые", () -> {
+                      prefs.edit().putString("fav", prefs.getString("fav", "") + color + ",").apply();
+                      favorites();
                   });
-                  box.addView(bar);
+                  favRow = row();
+                  favorites();
+                  buttons("Запомнить как 2-й цвет", () -> {
+                      color2 = color;
+                      prefs.edit().putInt("c2", color).apply();
+                      status.setText("2-й цвет сохранён");
+                  });
 
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.addView(box);
-                  setContentView(scroll);
-              }
+                  section("Эффекты коврика");
+                  buttons("Спектр", () -> effect(4), "Выключить", () -> effect(0));
+                  buttons("Волна →", () -> effect(1, 1), "Волна ←", () -> effect(1, 2));
+                  buttons("Дыхание", () -> effect(3, join(new int[]{1}, rgb(color))), "2 цвета", () -> effect(3, join(new int[]{2}, rgb(color), rgb(color2))), "Случайное", () -> effect(3, 3));
 
-              private void color(String name, int r, int g, int b) {
-                  button(name, () -> send(0x0A, 0x06, r, g, b));
-              }
-
-              private void button(String name, Runnable action) {
-                  Button btn = new Button(this);
-                  btn.setText(name);
-                  btn.setOnClickListener(v -> action.run());
-                  box.addView(btn);
-              }
-
-              private void send(int commandId, int... args) {
-                  UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
-                  UsbDevice dev = null;
-                  for (UsbDevice d : m.getDeviceList().values())
-                      if (d.getVendorId() == 0x1532 && d.getProductId() == 0x0C00) dev = d;
-                  if (dev == null) { status.setText("Коврик не найден"); return; }
-                  if (!m.hasPermission(dev)) {
-                      Intent i = new Intent("com.example.firefly.USB").setPackage(getPackageName());
-                      m.requestPermission(dev, PendingIntent.getBroadcast(this, 0, i, PendingIntent.FLAG_IMMUTABLE));
-                      status.setText("Разрешите доступ и нажмите ещё раз");
-                      return;
+                  section("Участки (нажмите, чтобы покрасить)");
+                  LinearLayout strip = row();
+                  for (int i = 0; i < N; i++) {
+                      final int k = i;
+                      View z = new View(this);
+                      z.setBackgroundColor(zones[k]);
+                      z.setOnClickListener(v -> { stop(); zones[k] = color; z.setBackgroundColor(color); frame(zones); });
+                      strip.addView(z, new LinearLayout.LayoutParams(0, dp(44), 1));
                   }
-                  UsbDeviceConnection c = m.openDevice(dev);
-                  if (c == null) { status.setText("Не удалось открыть устройство"); return; }
 
+                  section("Анимации (пока приложение открыто)");
+                  buttons("Градиент", () -> {
+                      stop();
+                      int[] f = new int[N];
+                      for (int i = 0; i < N; i++) f[i] = mix(color, color2, i / (N - 1f));
+                      frame(f);
+                  }, "Перелив", () -> animate(1));
+                  buttons("Комета", () -> animate(0), "Радуга", () -> animate(2), "Стоп", this::stop);
+                  slider("Скорость", 100, speed, v -> { speed = v; prefs.edit().putInt("speed", v).apply(); });
+
+                  section("Коврик и тема");
+                  slider("Яркость подсветки", 255, 255, v -> send(3, 1, 5, v));
+                  buttons("Как в системе", () -> theme(0), "Светлая", () -> theme(1), "Тёмная", () -> theme(2));
+                  pick();
+              }
+
+              int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+              GradientDrawable shape(int c, int radius) {
+                  GradientDrawable d = new GradientDrawable();
+                  d.setColor(c);
+                  d.setCornerRadius(dp(radius));
+                  return d;
+              }
+
+              TextView text(String s, int size) {
+                  TextView t = new TextView(this);
+                  t.setText(s);
+                  t.setTextSize(size);
+                  t.setTextColor(fg);
+                  box.addView(t);
+                  return t;
+              }
+
+              void section(String name) {
+                  box = new LinearLayout(this);
+                  box.setOrientation(1);
+                  box.setPadding(dp(16), dp(12), dp(16), dp(16));
+                  box.setBackground(shape(card, 20));
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+                  p.topMargin = dp(12);
+                  root.addView(box, p);
+                  text(name, 17);
+              }
+
+              LinearLayout row() {
+                  LinearLayout r = new LinearLayout(this);
+                  r.setPadding(0, dp(8), 0, 0);
+                  box.addView(r);
+                  return r;
+              }
+
+              void buttons(String a, Runnable x) { button(row(), a, x); }
+
+              void buttons(String a, Runnable x, String b, Runnable y) {
+                  LinearLayout r = row();
+                  button(r, a, x);
+                  button(r, b, y);
+              }
+
+              void buttons(String a, Runnable x, String b, Runnable y, String c, Runnable z) {
+                  LinearLayout r = row();
+                  button(r, a, x);
+                  button(r, b, y);
+                  button(r, c, z);
+              }
+
+              void button(LinearLayout r, String name, Runnable a) {
+                  Button b = new Button(this);
+                  b.setText(name);
+                  b.setAllCaps(false);
+                  b.setTextColor(fg);
+                  b.setBackground(shape(dark ? 0xFF2B3630 : 0xFFE3ECE6, 14));
+                  b.setOnClickListener(v -> a.run());
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, -2, 1);
+                  p.setMargins(dp(3), 0, dp(3), 0);
+                  r.addView(b, p);
+              }
+
+              View dot(LinearLayout r, int c) {
+                  View v = new View(this);
+                  v.setBackground(shape(c, 20));
+                  v.setOnClickListener(x -> { color = c; Color.colorToHSV(c, hsv); show(); effect(6, rgb(c)); });
+                  LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(36), 1);
+                  p.setMargins(dp(2), 0, dp(2), 0);
+                  r.addView(v, p);
+                  return v;
+              }
+
+              void favorites() {
+                  favRow.removeAllViews();
+                  String[] all = prefs.getString("fav", "").split(",");
+                  for (int i = Math.max(0, all.length - 8); i < all.length; i++) {
+                      if (all[i].isEmpty()) continue;
+                      String s = all[i];
+                      dot(favRow, Integer.parseInt(s)).setOnLongClickListener(v -> {
+                          prefs.edit().putString("fav", prefs.getString("fav", "").replace(s + ",", "")).apply();
+                          favorites();
+                          return true;
+                      });
+                  }
+              }
+
+              interface Change { void to(int v); }
+
+              void slider(String name, int max, int value, Change c) {
+                  text(name, 13);
+                  SeekBar s = new SeekBar(this);
+                  s.setMax(max);
+                  s.setProgress(value);
+                  s.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+                      public void onProgressChanged(SeekBar x, int p, boolean user) { if (user) c.to(p); }
+                      public void onStartTrackingTouch(SeekBar x) {}
+                      public void onStopTrackingTouch(SeekBar x) {}
+                  });
+                  box.addView(s);
+              }
+
+              void pick() { color = Color.HSVToColor(hsv); show(); }
+
+              void show() {
+                  if (preview != null) preview.setBackground(shape(color, 14));
+                  prefs.edit().putInt("c1", color).apply();
+              }
+
+              void theme(int m) { prefs.edit().putInt("theme", m).apply(); recreate(); }
+
+              static int[] rgb(int c) { return new int[]{Color.red(c), Color.green(c), Color.blue(c)}; }
+
+              static int[] join(int[]... parts) {
+                  int len = 0, at = 0;
+                  for (int[] p : parts) len += p.length;
+                  int[] out = new int[len];
+                  for (int[] p : parts) for (int v : p) out[at++] = v;
+                  return out;
+              }
+
+              static int mix(int a, int b, float t) {
+                  return Color.rgb((int) (Color.red(a) + (Color.red(b) - Color.red(a)) * t),
+                      (int) (Color.green(a) + (Color.green(b) - Color.green(a)) * t),
+                      (int) (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t));
+              }
+
+              void effect(int id, int... args) { stop(); send(0x0A, join(new int[]{id}, args)); }
+
+              void frame(int[] f) {
+                  int[] a = new int[50];
+                  a[1] = N - 1;
+                  for (int i = 0; i < N; i++) System.arraycopy(rgb(f[i]), 0, a, 2 + i * 3, 3);
+                  if (send(0x0C, a)) send(0x0A, 5, 0);
+              }
+
+              void animate(int kind) {
+                  stop();
+                  anim = new Runnable() {
+                      public void run() {
+                          step++;
+                          int[] f = new int[N];
+                          for (int i = 0; i < N; i++) {
+                              if (kind == 0) f[i] = mix(color, Color.BLACK, Math.min(1, ((step - i + N * 1000) % N) / 6f));
+                              else if (kind == 1) f[i] = mix(color, color2, (float) (Math.sin((i + step) * 2 * Math.PI / N) + 1) / 2);
+                              else f[i] = Color.HSVToColor(new float[]{(i * 24 + step * 12) % 360, 1, 1});
+                          }
+                          frame(f);
+                          if (anim == this) handler.postDelayed(this, 230 - speed * 2);
+                      }
+                  };
+                  anim.run();
+              }
+
+              void stop() { if (anim != null) handler.removeCallbacks(anim); anim = null; }
+
+              void close() { if (conn != null) { conn.releaseInterface(intf); conn.close(); conn = null; } }
+
+              @Override
+              protected void onStop() { super.onStop(); stop(); close(); }
+
+              boolean connect() {
+                  if (conn != null) return true;
+                  UsbManager m = (UsbManager) getSystemService(USB_SERVICE);
+                  for (UsbDevice d : m.getDeviceList().values()) {
+                      if (d.getVendorId() != 0x1532 || d.getProductId() != 0x0C00) continue;
+                      if (!m.hasPermission(d)) {
+                          Intent i = new Intent("com.example.firefly.USB").setPackage(getPackageName());
+                          m.requestPermission(d, PendingIntent.getBroadcast(this, 0, i, PendingIntent.FLAG_IMMUTABLE));
+                          status.setText("Разрешите доступ и нажмите ещё раз");
+                          return false;
+                      }
+                      conn = m.openDevice(d);
+                      if (conn == null) break;
+                      intf = d.getInterface(0);
+                      conn.claimInterface(intf, true);
+                      return true;
+                  }
+                  status.setText("Коврик не найден");
+                  return false;
+              }
+
+              boolean send(int command, int... args) {
+                  if (!connect()) { stop(); return false; }
                   byte[] p = new byte[90];
                   p[1] = 0x3F;
                   p[5] = (byte) args.length;
-                  p[6] = 0x03;
-                  p[7] = (byte) commandId;
+                  p[6] = 3;
+                  p[7] = (byte) command;
                   for (int k = 0; k < args.length; k++) p[8 + k] = (byte) args[k];
                   for (int k = 2; k < 88; k++) p[88] ^= p[k];
-
-                  UsbInterface intf = dev.getInterface(0);
-                  boolean claimed = c.claimInterface(intf, true);
-                  int n = c.controlTransfer(0x21, 0x09, 0x0300, intf.getId(), p, p.length, 1000);
-                  c.releaseInterface(intf);
-                  c.close();
-                  status.setText(n == 90 ? "Отправлено" : "Ошибка отправки: " + n + ", захват: " + claimed);
+                  boolean ok = conn.controlTransfer(0x21, 0x09, 0x0300, intf.getId(), p, 90, 500) == 90;
+                  status.setText(ok ? "Отправлено" : "Ошибка отправки, переподключите коврик");
+                  if (!ok) { stop(); close(); }
+                  return ok;
               }
           }
           EOF
